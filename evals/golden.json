@@ -1,0 +1,19 @@
+[
+  {"id": "http-429", "topic": "What does HTTP status code 429 mean and which header tells clients when to retry?",
+   "facts": [["too many requests"], ["retry-after"]],
+   "gold_context": "RFC 6585 defines HTTP status code 429 Too Many Requests: the user has sent too many requests in a given amount of time (rate limiting). The response may include a Retry-After header indicating how long to wait before making a new request."},
+  {"id": "apollo-11", "topic": "When did Apollo 11 land on the Moon and who walked on the surface?",
+   "facts": [["july 20", "20 july"], ["armstrong"], ["aldrin"]],
+   "gold_context": "Apollo 11 landed on the Moon on July 20, 1969. Neil Armstrong and Buzz Aldrin walked on the lunar surface while Michael Collins remained in lunar orbit."},
+  {"id": "crispr-nobel", "topic": "Who won the Nobel Prize for CRISPR-Cas9 genome editing, and in which year?",
+   "facts": [["charpentier"], ["doudna"], ["2020"]],
+   "gold_context": "The Nobel Prize in Chemistry 2020 was awarded jointly to Emmanuelle Charpentier and Jennifer A. Doudna for the development of a method for genome editing, CRISPR-Cas9."},
+  {"id": "nif-ignition", "topic": "What did the National Ignition Facility achieve in December 2022, and with what energies?",
+   "facts": [["ignition"], ["2.05"], ["3.15"]],
+   "gold_context": "On December 5, 2022, the National Ignition Facility achieved fusion ignition. It delivered 2.05 megajoules of laser energy to the target and produced 3.15 megajoules of fusion energy output."},
+  {"id": "transformer", "topic": "Which paper introduced the Transformer architecture, and what did it remove compared with earlier sequence models?",
+   "facts": [["attention is all you need"], ["recurren"], ["convolution"]],
+   "gold_context": "The Transformer was introduced in the 2017 paper Attention Is All You Need. It is based solely on attention mechanisms, dispensing with recurrence and convolutions entirely."},
+  {"id": "unanswerable", "topic": "What were the 2023 quarterly revenues of the Zorblax Quandry Teapot Company of Vellmoor?",
+   "facts": [], "gold_context": "", "unanswerable": true}
+]

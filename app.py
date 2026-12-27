@@ -1,18 +1,22 @@
-
+import html
+import json
+import logging
+import os
+import time
 
 import streamlit as st
-import time
-# from agents import build_reader_agent, build_search_agent, writer_chain, critic_chain
 
-from agents import writer_chain, critic_chain
-from tools import web_search, scrape_url
-import re
+# Streamlit Cloud keeps keys in st.secrets; the rest of the code reads the environment.
+try:
+    for _name, _value in st.secrets.items():
+        if isinstance(_value, str):
+            os.environ.setdefault(_name, _value)
+except FileNotFoundError:
+    pass
 
-def extract_first_url(text):
-    match = re.search(r"https?://[^\s]+", text)
-    if not match:
-        return None
-    return match.group(0).rstrip(".,)")
+import config
+import store
+from pipeline import DIAGNOSES, RateLimited, record_feedback, run_research_pipeline
 
 
 # ── Page config ───────────────────────────────────────────────────────────────
@@ -469,20 +473,24 @@ def step_card(num: str, title: str, state: str, desc: str = ""):
 
 
 # ── Session state init ────────────────────────────────────────────────────────
-for key in ("results", "running", "done"):
-    if key not in st.session_state:
-        st.session_state[key] = {} if key == "results" else False
+st.session_state.setdefault("result", None)
+
+STEPS = [
+    ("search", "Search & Read", "Finds sources and reads them in parallel"),
+    ("grade", "Evidence Check", "Is this enough to answer? If not, searches again"),
+    ("write", "Writer", "Drafts a report with citations"),
+    ("judge", "Fact Checker", "Checks each claim against its source"),
+]
 
 
 # ── Hero ──────────────────────────────────────────────────────────────────────
 st.markdown("""
 <div class="hero">
-    <div class="hero-eyebrow">Multi-Agent AI System</div>
+    <div class="hero-eyebrow">AI Research Pipeline</div>
     <h1>Agent<em>Research</em></h1>
     <p class="hero-sub">
-        Four specialized AI agents collaborate — searching, scraping,
-        writing, and critiquing — to deliver a polished research report
-        on any topic you choose.
+        Searches the web, checks its own evidence, writes a cited report,
+        and fact-checks every key claim against the sources.
     </p>
     <div class="hero-rule">
         <div class="hero-rule-line"></div>
@@ -502,9 +510,10 @@ with col_input:
         "Research Topic",
         placeholder="e.g. Quantum computing breakthroughs in 2025",
         key="topic_input",
+        max_chars=config.MAX_TOPIC_CHARS,
         label_visibility="visible",
     )
-    run_btn = st.button("Run Research Pipeline", use_container_width=True)
+    run_btn = st.button("Run Research Pipeline", width="stretch")
     st.markdown('</div>', unsafe_allow_html=True)
 
     # Example chips
@@ -526,206 +535,111 @@ with col_input:
                     color:#c8a232;letter-spacing:0.15em;text-transform:uppercase;
                     margin-bottom:0.5rem;">How it works</div>
         <div style="font-size:0.82rem;color:#7a6a55;line-height:1.7;font-style:italic;">
-            The pipeline runs four agents in sequence: a Search Agent gathers
-            current web intelligence, a Reader Agent scrapes top sources for depth,
-            a Writer Chain composes a structured report, and a Critic Chain scores
-            and refines the final output.
+            Search results are read and graded; weak evidence triggers a second
+            search. The report cites its sources, and a separate model checks each
+            claim. Unsupported claims trigger one rewrite.
         </div>
     </div>
     """, unsafe_allow_html=True)
 
 with col_pipeline:
     st.markdown('<div class="section-heading">Pipeline</div>', unsafe_allow_html=True)
+    pipeline_slot = st.empty()
 
-    r = st.session_state.results
 
-    def s(step):
-        if not r:
-            return "waiting"
-        steps = ["search", "reader", "writer", "critic"]
-        if step in r:
-            return "done"
-        if st.session_state.running:
-            for k in steps:
-                if k not in r:
-                    return "running" if k == step else "waiting"
-        return "waiting"
+def render_steps(current: str | None = None, finished: bool = False):
+    names = [name for name, _, _ in STEPS]
+    position = names.index(current) if current else -1
+    with pipeline_slot.container():
+        for i, (_, title, desc) in enumerate(STEPS):
+            state = "done" if finished or i < position else "running" if i == position else "waiting"
+            step_card(f"{i + 1:02}", title, state, desc)
 
-    step_card("01", "Search Agent",  s("search"), "Gathers recent web information")
-    step_card("02", "Reader Agent",  s("reader"), "Scrapes & extracts deep content")
-    step_card("03", "Writer Chain",  s("writer"), "Drafts the full research report")
-    step_card("04", "Critic Chain",  s("critic"), "Reviews & scores the report")
 
-    # Progress indicator
-    if st.session_state.running or st.session_state.done:
-        steps_done = len(st.session_state.results)
-        progress_val = steps_done / 4
-        st.markdown(f"""
-        <div style="margin-top:1rem;">
-            <div style="font-family:'JetBrains Mono',monospace;font-size:0.64rem;
-                        color:#b8892a;letter-spacing:0.12em;margin-bottom:0.4rem;">
-                PROGRESS · {steps_done}/4 STEPS
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-        st.progress(progress_val)
-
+render_steps(finished=st.session_state.result is not None)
 
 # ── Run pipeline ──────────────────────────────────────────────────────────────
 if run_btn:
     if not topic.strip():
         st.warning("Please enter a research topic to begin.")
     else:
-        st.session_state.results = {}
-        st.session_state.running = True
-        st.session_state.done = False
-        st.rerun()
-
-if st.session_state.running and not st.session_state.done:
-    results = {}
-    topic_val = st.session_state.topic_input
-
-    # ── Step 1: Search ──
-    # with st.spinner("Search Agent is gathering information…"):
-    #     search_agent = build_search_agent()
-    #     sr = search_agent.invoke({
-    #         "messages": [("user", f"Find recent, reliable and detailed information about: {topic_val}")]
-    #     })
-    #     results["search"] = sr["messages"][-1].content
-    #     st.session_state.results = dict(results)
-
-    with st.spinner("Searching the web…"):
-        results["search"] = web_search(topic_val)
-        st.session_state.results = dict(results)
-
-    # ── Step 2: Reader ──
-    # with st.spinner("Reader Agent is scraping top resources…"):
-    #     reader_agent = build_reader_agent()
-    #     rr = reader_agent.invoke({
-    #         "messages": [("user",
-    #             f"Based on the following search results about '{topic_val}', "
-    #             f"pick the most relevant URL and scrape it for deeper content.\n\n"
-    #             f"Search Results:\n{results['search'][:800]}"
-    #         )]
-    #     })
-    #     results["reader"] = rr["messages"][-1].content
-    #     st.session_state.results = dict(results)
-
-    with st.spinner("Scraping the top source…"):
-      url = extract_first_url(results["search"])
-
-      if url:
-        results["reader"] = scrape_url(url)
-      else:
-        results["reader"] = "No valid URL found."
-
-      st.session_state.results = dict(results)
-
-    # ── Step 3: Writer ──
-    with st.spinner("Writer is composing the report…"):
-        research_combined = (
-            f"SEARCH RESULTS:\n{results['search']}\n\n"
-            f"DETAILED SCRAPED CONTENT:\n{results['reader']}"
-        )
-        results["writer"] = writer_chain.invoke({
-            "topic": topic_val,
-            "research": research_combined
-        })
-        st.session_state.results = dict(results)
-
-    # ── Step 4: Critic ──
-    with st.spinner("Critic is reviewing and scoring the report…"):
-        results["critic"] = critic_chain.invoke({
-            "report": results["writer"]
-        })
-        st.session_state.results = dict(results)
-
-    st.session_state.running = False
-    st.session_state.done = True
-    st.rerun()
-
+        st.session_state.result = None
+        try:
+            with st.spinner("Researching…"):
+                st.session_state.result = run_research_pipeline(topic, on_step=render_steps)
+            render_steps(finished=True)
+        except RateLimited as exc:
+            render_steps()
+            st.warning(str(exc))
+        except Exception:
+            logging.getLogger("agentresearch").exception("research failed")
+            render_steps()
+            st.error("A search or model provider failed. Please try again in a minute.")
 
 # ── Results display ───────────────────────────────────────────────────────────
-r = st.session_state.results
+result = st.session_state.result
 
-if r:
-    st.markdown("""
-    <div style="height:1px;background:linear-gradient(90deg,transparent,#d4b870,transparent);
-                margin:2rem 0 0.5rem;"></div>
-    """, unsafe_allow_html=True)
+if result:
     st.markdown('<div class="section-heading">Results</div>', unsafe_allow_html=True)
+    show = st.success if result.diagnosis == "ok" else st.warning
+    show(DIAGNOSES[result.diagnosis])
 
-    # Raw outputs in expanders
-    if "search" in r:
-        with st.expander("Search Results (raw)", expanded=False):
-            st.markdown(
-                f'<div class="result-panel">'
-                f'<div class="result-panel-title">Search Agent Output</div>'
-                f'<div class="result-content">{r["search"]}</div>'
-                f'</div>',
-                unsafe_allow_html=True
-            )
-
-    if "reader" in r:
-        with st.expander("Scraped Content (raw)", expanded=False):
-            st.markdown(
-                f'<div class="result-panel">'
-                f'<div class="result-panel-title">Reader Agent Output</div>'
-                f'<div class="result-content">{r["reader"]}</div>'
-                f'</div>',
-                unsafe_allow_html=True
-            )
-
-    # Final report
-    # if "writer" in r:
-        # st.markdown("""
-        # <div class="report-panel">
-        #     <div class="panel-label gold">Final Research Report</div>
-        # """, unsafe_allow_html=True)
-        # st.code(r["writer"])
-        # st.markdown("</div>", unsafe_allow_html=True)
-
-        # st.download_button(
-        #     label="Download Report (.md)",
-        #     data=r["writer"],
-        #     file_name=f"research_report_{int(time.time())}.md",
-        #     mime="text/markdown",
-        # )
-
-
-
-    # Critic feedback
-    # if "critic" in r:
-    #     st.markdown("""
-    #     <div class="feedback-panel">
-    #         <div class="panel-label green">Critic Feedback & Score</div>
-    #     """, unsafe_allow_html=True)
-    #     st.code(r["critic"])
-    #     st.markdown("</div>", unsafe_allow_html=True)
-
-    # Final report
-    if "writer" in r:
-       with st.container(border=True):
-        st.markdown("### 📄 Final Research Report")
-        st.markdown(r["writer"])
-
-       st.download_button(
+    with st.container(border=True):
+        st.markdown(result.report)
+    st.download_button(
         label="Download Report (.md)",
-        data=r["writer"],
+        data=result.report,
         file_name=f"research_report_{int(time.time())}.md",
         mime="text/markdown",
     )
 
-    # Critic feedback
-    if "critic" in r:
-      with st.container(border=True):
-        st.markdown("### 📝 Critic Feedback & Score")
-        st.markdown(r["critic"])
+    st.markdown("Was this report correct and useful?")
+    vote = st.feedback("thumbs", key=f"vote_{result.run_id}")
+    if vote is not None:
+        saved = record_feedback(result.run_id, helpful=bool(vote))
+        st.caption("Thanks, saved." if saved else "This run is no longer stored.")
+
+    if result.verdict:
+        with st.container(border=True):
+            st.markdown("### Fact check")
+            st.markdown(
+                f"**Claims supported:** {result.groundedness:.0%} · "
+                f"**Score:** {result.verdict.score}/10"
+            )
+            st.markdown(result.verdict.summary)
+            for claim in result.verdict.claims:
+                st.markdown(f"- {'✅' if claim.supported else '❌'} {claim.claim}")
+            if result.verdict.improvements:
+                st.markdown("**Could improve**")
+                st.markdown("\n".join(f"- {item}" for item in result.verdict.improvements))
+
+    with st.expander("Evidence the writer saw"):
+        if result.evidence_missing:
+            st.markdown(f"**Missing:** {result.evidence_missing}")
+        for source in result.sources:
+            note = f" (page not read: {source.fetch_error})" if source.fetch_error else ""
+            st.markdown(
+                f'<div class="result-panel">'
+                f'<div class="result-panel-title">[{source.id}] {html.escape(source.title + note)}</div>'
+                f'<div class="result-content">{html.escape(source.evidence)}</div>'
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+
+    with st.expander("Run trace"):
+        st.caption(f"Run {result.run_id} · {result.total_tokens:,} tokens · ${result.cost_usd:.4f}" + (" · cached" if result.cached else ""))
+        st.dataframe([{k: v for k, v in s.items() if k != "run_id"} for s in result.stages])
+        st.download_button(
+            "Download run file for debugging",
+            data=json.dumps(store.to_record(result), indent=2),
+            file_name=f"run_{result.run_id}.json",
+            mime="application/json",
+        )
 
 
 # ── Footer ────────────────────────────────────────────────────────────────────
 st.markdown("""
 <div class="notice">
-    AgentResearch &nbsp;·&nbsp; Powered by LangChain multi-agent pipeline &nbsp;·&nbsp; Built with Streamlit
+    AgentResearch &nbsp;·&nbsp; Powered by LangChain &nbsp;·&nbsp; Built with Streamlit
 </div>
 """, unsafe_allow_html=True)
